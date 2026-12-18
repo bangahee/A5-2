@@ -1,0 +1,5 @@
+﻿customer_id,persona,overdue_prob,verdict,in_test_set,shap_age,shap_annual_income,shap_spending_score,shap_debt_ratio,shap_credit_card_count,shap_overdue_count_6m
+2822,저부채 우량군,0.0134,승인,False,-0.0018,-0.1389,-0.0045,-0.1609,-0.0018,-0.1785
+6979,고부채 청년층,0.0299,승인,False,0.0011,-0.301,-0.0049,0.0246,-0.0016,-0.1881
+4851,고부채 장년층,0.0847,승인,False,-0.0035,-0.1878,-0.0057,0.0351,-0.0023,-0.2509
+861,연체 경험 위험군,0.624,거절,True,0.0024,-0.0951,0.0007,-0.102,-0.0071,0.3251
