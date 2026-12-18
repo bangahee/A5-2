@@ -1,7 +1,8 @@
 """
 model_utils.py
 ==============
-연체 예측 분류 모델(Mission 23의 Random Forest)을 학습하는 공통 코드입니다.
+연체 예측 분류 모델을 학습하는 공통 코드입니다. Mission 23의 학습된 모델 파일은 이 저장소에 없으므로,
+같은 데이터로 Random Forest를 다시 학습합니다 (아래 이유로 credit_score는 입력에서 제외).
 analysis_shap.py와 app.py(보너스 대시보드)가 같은 모델을 쓰도록 한 곳에 모았습니다.
 
 모델 입력에서 credit_score를 제외하는 이유:
