@@ -9,6 +9,7 @@ analysis_clustering.py
     3) K=2~10에 대해 Elbow(Inertia)와 Silhouette Score를 계산하여 K 선정
     4) 선정한 K로 K-Means 학습 → PCA 2차원 산점도 (설명된 분산 비율 표시)
     4-1) 보조 PCA: 누적 설명 분산(정보 손실)과 PC3(연체 횟수 축)을 포함한 투영
+    4-2) 안정성 점검: 시드 0~19, n_init 10/50으로 재학습하여 같은 해에 도달하는지 확인
     5) 군집별 통계 요약, 규칙 기반 페르소나 이름 부여, 군집별 대표 고객(중심에 가장 가까운 고객) 선정
 
 생성 파일:
@@ -33,7 +34,7 @@ import numpy as np
 import pandas as pd
 from sklearn.cluster import KMeans
 from sklearn.decomposition import PCA
-from sklearn.metrics import silhouette_score
+from sklearn.metrics import adjusted_rand_score, silhouette_score
 from sklearn.preprocessing import StandardScaler
 
 from plot_style import use_korean_font
@@ -185,6 +186,27 @@ def plot_pca_supplement(X, labels, names, centers_scaled, seed):
     return pca, view_sil
 
 
+def stability_check(X, ref_labels, k, overdue_mask, n_seeds=20):
+    """군집 결과가 시드(초기 중심)에 얼마나 민감한지 점검합니다.
+
+    K-Means는 초기 중심에 따라 서로 다른 국소 최적해에 도달할 수 있습니다. 시드 0~19로 다시 학습하여
+    (1) 최종 결과와의 일치도(ARI ≥ 0.9이면 같은 해로 봄)와 Inertia 범위를, n_init=10(기본)과
+    n_init=50(초기화 50회 중 최선)에서 비교하고, (2) 연체 경험 위험군이 항상 같은 고객인지 확인합니다.
+    """
+    results = {}
+    for n_init in (10, 50):
+        aris, inertias, risk_same = [], [], []
+        for seed in range(n_seeds):
+            km = KMeans(n_clusters=k, n_init=n_init, random_state=seed).fit(X)
+            aris.append(adjusted_rand_score(ref_labels, km.labels_))
+            inertias.append(km.inertia_)
+            # 연체 횟수 평균이 가장 큰 군집 = 연체 경험 위험군 (name_personas와 같은 규칙)
+            risky = np.argmax([X[km.labels_ == c, FEATURES.index("overdue_count_6m")].mean() for c in range(k)])
+            risk_same.append(np.array_equal(km.labels_ == risky, overdue_mask))
+        results[n_init] = (np.array(aris), np.array(inertias), np.array(risk_same))
+    return results
+
+
 def plot_profile(summary, df):
     """군집별 평균이 전체 고객 평균에서 몇 표준편차 떨어져 있는지(z)를 히트맵으로 그립니다.
 
@@ -269,6 +291,18 @@ def main():
     log("  투영별 Silhouette (같은 군집 라벨, 2차원 좌표 기준; 클수록 그림에서 잘 분리되어 보임):")
     for view, sil in view_sil.items():
         log(f"    {view}: {sil:.4f}")
+
+    # ---- 3-1. 안정성 점검 ----
+    if args.k == 4:
+        overdue_mask = (df["overdue_count_6m"] >= 2).to_numpy()
+        stab = stability_check(X, labels, args.k, overdue_mask)
+        log(f"\n[안정성 점검] 시드 0~19로 재학습 (선정 결과: 시드 {args.seed}, n_init=10, Inertia {km.inertia_:,.2f})")
+        for n_init, (aris, inertias, risk_same) in stab.items():
+            log(f"  n_init={n_init:<2d} | 같은 해(ARI ≥ 0.9) {int((aris >= 0.9).sum())}/{len(aris)} | "
+                f"ARI {aris.min():.2f}~{aris.max():.2f} | Inertia {inertias.min():,.2f}~{inertias.max():,.2f} | "
+                f"위험군 = '연체 2회 이상' 고객과 동일 {int(risk_same.sum())}/{len(risk_same)}")
+        log(f"  선정 결과의 위험군이 '6개월 연체 2회 이상' 고객과 정확히 같은가: "
+            f"{np.array_equal(df['persona'].eq('연체 경험 위험군').to_numpy(), overdue_mask)}")
 
     # ---- 4. 군집 요약 ----
     summary = (df.groupby("cluster")[FEATURES + TARGETS].mean()
