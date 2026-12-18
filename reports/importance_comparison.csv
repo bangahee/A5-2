@@ -1,0 +1,7 @@
+﻿,MDI,순열 중요도,평균 |SHAP|
+annual_income,0.5439,0.5623,0.4582
+overdue_count_6m,0.2615,0.2774,0.2962
+debt_ratio,0.158,0.1587,0.2175
+spending_score,0.0169,0.0,0.0137
+age,0.0127,0.0009,0.0089
+credit_card_count,0.0069,0.0007,0.0055
