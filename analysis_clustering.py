@@ -8,10 +8,12 @@ analysis_clustering.py
     2) StandardScaler로 스케일링 (K-Means는 거리 기반이므로 단위가 큰 소득이 지배하지 않도록)
     3) K=2~10에 대해 Elbow(Inertia)와 Silhouette Score를 계산하여 K 선정
     4) 선정한 K로 K-Means 학습 → PCA 2차원 산점도 (설명된 분산 비율 표시)
+    4-1) 보조 PCA: 누적 설명 분산(정보 손실)과 PC3(연체 횟수 축)을 포함한 투영
     5) 군집별 통계 요약, 규칙 기반 페르소나 이름 부여, 군집별 대표 고객(중심에 가장 가까운 고객) 선정
 
 생성 파일:
-    figures/elbow_silhouette.png, figures/pca_clusters.png, figures/cluster_profile.png
+    figures/elbow_silhouette.png, figures/pca_clusters.png, figures/pca_clusters_pc3.png,
+    figures/cluster_profile.png
     reports/clustering_log.txt, reports/cluster_summary.csv, reports/cluster_labels.csv,
     reports/cluster_representatives.csv
 
@@ -136,6 +138,53 @@ def plot_pca(X, labels, names, centers_scaled, seed):
     return pca
 
 
+def plot_pca_supplement(X, labels, names, centers_scaled, seed):
+    """보조 PCA 시각화: 누적 설명 분산(정보 손실)과 PC3을 포함한 2차원 투영.
+
+    PC1·PC2에는 연체 횟수가 거의 실리지 않아 연체 경험 위험군이 다른 군집과 겹쳐 보입니다.
+    PC3은 연체 횟수(적재량 약 0.93)가 주도하므로 PC3 축을 쓰면 이 군집이 분리되어 보입니다.
+    각 투영에서 같은 군집 라벨로 Silhouette을 계산해 시각적 분리 정도를 수치로 비교합니다.
+    """
+    pca = PCA(random_state=seed).fit(X)
+    Z = pca.transform(X)
+    C = pca.transform(centers_scaled)
+    evr = pca.explained_variance_ratio_
+    views = {"PC1×PC2": (0, 1), "PC1×PC3": (0, 2), "PC2×PC3": (1, 2)}
+    view_sil = {v: silhouette_score(Z[:, list(ix)], labels, sample_size=SILHOUETTE_SAMPLE, random_state=seed)
+                for v, ix in views.items()}
+
+    fig, axes = plt.subplots(1, 3, figsize=(18, 5.5))
+    ks = np.arange(1, len(evr) + 1)
+    axes[0].bar(ks, evr * 100, color="#9ecae1", label="개별 설명 분산")
+    axes[0].plot(ks, np.cumsum(evr) * 100, "o-", color="#08519c", label="누적 설명 분산")
+    for k, cum in zip(ks, np.cumsum(evr)):
+        axes[0].text(k, cum * 100 + 2, f"{cum*100:.0f}%", ha="center", fontsize=9)
+    axes[0].set(title="PCA 누적 설명 분산 (2차원 시각화의 정보 손실)", xlabel="주성분", ylabel="설명된 분산 (%)",
+                ylim=(0, 110), xticks=ks, xticklabels=[f"PC{k}" for k in ks])
+    axes[0].legend(loc="center right")
+    axes[0].grid(alpha=0.3)
+
+    for ax, view in zip(axes[1:], ("PC1×PC3", "PC2×PC3")):
+        i, j = views[view]
+        for c in sorted(names):
+            m = labels == c
+            ax.scatter(Z[m, i], Z[m, j], s=5, alpha=0.4, color=PERSONA_COLORS.get(names[c]), label=names[c])
+        ax.scatter(C[:, i], C[:, j], marker="X", s=200, c="black", edgecolors="white", label="군집 중심")
+        ax.set_xlabel(f"PC{i+1} (설명된 분산 {evr[i]*100:.1f}%)")
+        ax.set_ylabel(f"PC{j+1} (설명된 분산 {evr[j]*100:.1f}%, 연체 횟수 중심)")
+        ax.set_title(f"{view}: {evr[i]*100 + evr[j]*100:.1f}% 설명 · 투영 Silhouette {view_sil[view]:.3f}")
+        legend = ax.legend(loc="upper right", fontsize=8)
+        for handle in legend.legend_handles:
+            handle.set_sizes([30])
+        ax.grid(alpha=0.3)
+    fig.suptitle(f"보조 PCA 시각화: PC3(연체 횟수)을 쓰면 연체 경험 위험군이 분리됨 "
+                 f"(PC1×PC2 투영 Silhouette {view_sil['PC1×PC2']:.3f})")
+    fig.tight_layout()
+    fig.savefig("figures/pca_clusters_pc3.png", dpi=150)
+    plt.close(fig)
+    return pca, view_sil
+
+
 def plot_profile(summary, df):
     """군집별 평균이 전체 고객 평균에서 몇 표준편차 떨어져 있는지(z)를 히트맵으로 그립니다.
 
@@ -207,6 +256,19 @@ def main():
     log("  주성분 적재량 (PC는 원본 변수의 선형 결합이며 원본 변수 자체가 아님):")
     for line in loadings.to_string().splitlines():
         log("    " + line)
+
+    pca_full, view_sil = plot_pca_supplement(X, labels, names, km.cluster_centers_, args.seed)
+    cum = np.cumsum(pca_full.explained_variance_ratio_)
+    log("\n[보조 PCA] 누적 설명 분산: " + " → ".join(f"PC{i+1} {c*100:.1f}%" for i, c in enumerate(cum)))
+    log(f"  2차원 시각화의 정보 손실: PC1+PC2만 쓰면 분산의 {(1 - cum[1])*100:.1f}%를 버림")
+    log("  전체 주성분 적재량:")
+    full_loadings = pd.DataFrame(pca_full.components_.T, index=FEATURES,
+                                 columns=[f"PC{i+1}" for i in range(len(FEATURES))]).round(3)
+    for line in full_loadings.to_string().splitlines():
+        log("    " + line)
+    log("  투영별 Silhouette (같은 군집 라벨, 2차원 좌표 기준; 클수록 그림에서 잘 분리되어 보임):")
+    for view, sil in view_sil.items():
+        log(f"    {view}: {sil:.4f}")
 
     # ---- 4. 군집 요약 ----
     summary = (df.groupby("cluster")[FEATURES + TARGETS].mean()

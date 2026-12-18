@@ -8,6 +8,7 @@ analysis_clustering.py를 먼저 실행해야 합니다 (군집 라벨과 대표
     1) Random Forest 학습 (model_utils.py) 및 테스트 성능 기록
     2) TreeExplainer로 테스트 세트 2,000건의 SHAP 값 계산 (KernelExplainer는 사용하지 않음)
     3) Global: Summary Plot (beeswarm) + 평균 |SHAP| 막대그래프
+    3-1) 변수 중요도 계산 방식 비교: Random Forest 불순도 기반(MDI) vs 순열 중요도 vs 평균 |SHAP|
     4) Local: 군집별 대표 고객의 Waterfall Plot (승인 1건, 거절 1건 + 나머지 군집)
     5) Dependence Plot: Summary 상위 변수 2개 + 비즈니스 의미가 큰 변수 1개
     6) 군집(페르소나)별 평균 SHAP 기여도 비교
@@ -17,11 +18,11 @@ SHAP 값의 단위:
     예) SHAP +0.20 = 그 변수 때문에 연체 확률이 20%p 올라감.
 
 생성 파일:
-    figures/shap_summary.png, figures/shap_importance_bar.png,
+    figures/shap_summary.png, figures/shap_importance_bar.png, figures/importance_comparison.png,
     figures/shap_waterfall_reject.png, figures/shap_waterfall_approve.png,
     figures/shap_waterfall_<페르소나>.png, figures/shap_force_reject.html,
     figures/shap_dependence_<변수>.png, figures/shap_by_persona.png,
-    reports/shap_log.txt, reports/local_cases.csv
+    reports/shap_log.txt, reports/local_cases.csv, reports/importance_comparison.csv
 
 사용법:
     python analysis_shap.py              # 기본 시드 42
@@ -40,6 +41,7 @@ import numpy as np
 import pandas as pd
 import shap
 import sklearn
+from sklearn.inspection import permutation_importance
 from sklearn.metrics import (accuracy_score, f1_score, precision_score, recall_score,
                              roc_auc_score)
 
@@ -98,6 +100,54 @@ def describe_case(customer_id, persona, prob, exp):
         log(f"     {exp.feature_names[i]:<12s} = {exp.data[i]:>8,.2f} → SHAP {exp.values[i]:+.3f}")
 
 
+def compare_importances(model, X_test, y_test, sv, seed):
+    """세 가지 변수 중요도를 같은 축(합계 100%)으로 비교합니다.
+
+    - MDI (model.feature_importances_): 학습 데이터에서 각 변수가 트리 분기로 지니 불순도를
+      얼마나 줄였는지의 합. 방향(+/-)이 없고, 값의 종류가 많은 연속형 변수를 과대평가하는 편향이 있음.
+    - 순열 중요도 (permutation_importance): 테스트 데이터에서 한 변수의 값을 섞었을 때 ROC-AUC가
+      얼마나 떨어지는지. 모델 성능 관점의 중요도이며 역시 방향이 없음.
+    - 평균 |SHAP|: 개별 예측을 변수별 기여도로 정확히 나눈 값(가법성)의 절댓값 평균.
+      고객마다 방향과 크기를 함께 주므로 Local 설명과 같은 단위(연체 확률 %p)로 이어짐.
+    """
+    mdi = pd.Series(model.feature_importances_, index=FEATURES)
+    perm = permutation_importance(model, X_test, y_test, scoring="roc_auc", n_repeats=10,
+                                  random_state=seed, n_jobs=-1)
+    perm_mean = pd.Series(perm.importances_mean, index=FEATURES)
+    perm_std = pd.Series(perm.importances_std, index=FEATURES)
+    shap_abs = pd.Series(np.abs(sv).mean(axis=0), index=FEATURES)
+
+    table = pd.DataFrame({
+        "MDI": mdi / mdi.sum(),
+        "순열 중요도": perm_mean.clip(lower=0) / perm_mean.clip(lower=0).sum(),
+        "평균 |SHAP|": shap_abs / shap_abs.sum(),
+    }).sort_values("평균 |SHAP|", ascending=False)
+
+    fig, ax = plt.subplots(figsize=(10, 4.8))
+    x = np.arange(len(table))
+    colors = {"MDI": "#bdbdbd", "순열 중요도": "#fdae6b", "평균 |SHAP|": "#3182bd"}
+    for i, col in enumerate(table.columns):
+        bars = ax.bar(x + (i - 1) * 0.27, table[col] * 100, width=0.27, label=col, color=colors[col])
+        ax.bar_label(bars, fmt="%.1f", fontsize=7, padding=1)
+    ax.set_xticks(x, kr_names(table.index))
+    ax.set_ylabel("중요도 비율 (%, 방식별 합계 100%)")
+    ax.set_title("변수 중요도 계산 방식 비교: RF 불순도(MDI) vs 순열 중요도 vs 평균 |SHAP|")
+    ax.legend()
+    ax.grid(axis="y", alpha=0.3)
+    fig.tight_layout()
+    fig.savefig("figures/importance_comparison.png", dpi=150)
+    plt.close(fig)
+
+    log("\n[변수 중요도 비교] (각 방식의 합계를 100%로 정규화)")
+    log(f"  {'변수':<12s} | {'MDI':>6s} | {'순열(AUC 감소)':>16s} | {'평균|SHAP|':>9s} | 순위(MDI/순열/SHAP)")
+    ranks = table.rank(ascending=False).astype(int)
+    for f, row in table.iterrows():
+        log(f"  {FEATURE_KR[f]:<12s} | {row['MDI']*100:5.1f}% | "
+            f"{row['순열 중요도']*100:5.1f}% (ΔAUC {perm_mean[f]:.4f}±{perm_std[f]:.4f}) | "
+            f"{row['평균 |SHAP|']*100:5.1f}% | {ranks.loc[f, 'MDI']}/{ranks.loc[f, '순열 중요도']}/{ranks.loc[f, '평균 |SHAP|']}")
+    table.round(4).to_csv("reports/importance_comparison.csv", encoding="utf-8-sig")
+
+
 def main():
     parser = argparse.ArgumentParser(description="SHAP 모델 해석")
     parser.add_argument("--seed", type=int, default=42, help="난수 시드 (기본 42)")
@@ -106,6 +156,9 @@ def main():
     use_korean_font()
     # shap 내부 레이아웃 계산 중 유니코드 마이너스 경고가 나오지만, 저장 전에 save_current()에서 교체됨
     warnings.filterwarnings("ignore", message="Glyph 8722")
+    # shap의 dependence_plot은 점 배치에 numpy 전역 난수를 쓰므로 고정 (그림 재현성).
+    # summary_plot은 rng 인자를 지원하므로 아래에서 직접 넘김
+    np.random.seed(args.seed)
     os.makedirs("figures", exist_ok=True)
     os.makedirs("reports", exist_ok=True)
     if not os.path.exists("reports/cluster_labels.csv"):
@@ -141,12 +194,13 @@ def main():
 
     # ---- 3. Global: Summary Plot ----
     X_test_kr = X_test.rename(columns=FEATURE_KR)
-    shap.summary_plot(sv, X_test_kr, show=False, plot_size=(9, 5))
+    shap.summary_plot(sv, X_test_kr, show=False, plot_size=(9, 5), rng=np.random.default_rng(args.seed))
     plt.title("SHAP Summary Plot: 변수별 연체 확률 기여도 (점 1개 = 고객 1명)")
     plt.xlabel("SHAP 값 (+: 연체 확률 상승 / -: 하락)")
     save_current("figures/shap_summary.png")
 
-    shap.summary_plot(sv, X_test_kr, plot_type="bar", show=False, plot_size=(8, 4))
+    shap.summary_plot(sv, X_test_kr, plot_type="bar", show=False, plot_size=(8, 4),
+                      rng=np.random.default_rng(args.seed))
     plt.title("전체 변수 중요도 (평균 |SHAP|)")
     plt.xlabel("평균 |SHAP| (연체 확률에 미치는 평균 영향 크기)")
     save_current("figures/shap_importance_bar.png")
@@ -156,6 +210,9 @@ def main():
     for rank, (f, v) in enumerate(importance.items(), 1):
         corr = np.corrcoef(X_test[f], sv[:, FEATURES.index(f)])[0, 1]
         log(f"  {rank}. {FEATURE_KR[f]:<12s} 평균|SHAP| {v:.4f} | 방향 상관 {corr:+.2f}")
+
+    # ---- 3-1. 변수 중요도 계산 방식 비교 ----
+    compare_importances(model, X_test, y_test, sv, args.seed)
 
     # ---- 4. Local: 군집 대표 고객 Waterfall ----
     log("\n[Local] 군집별 대표 고객의 예측 근거 (Waterfall Plot)")

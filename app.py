@@ -23,7 +23,8 @@ from sklearn.cluster import KMeans
 from sklearn.preprocessing import StandardScaler
 
 from analysis_clustering import name_personas
-from model_utils import FEATURE_KR, FEATURES, REJECT_THRESHOLD, load_data, train_model
+from model_utils import (FEATURE_KR, FEATURES, REJECT_THRESHOLD, customer_message, load_data,
+                         train_model)
 from plot_style import use_korean_font
 
 st.set_page_config(page_title="대출 심사 설명 대시보드", layout="wide")
@@ -82,11 +83,14 @@ explanation = shap.Explanation(values=values, base_values=exp.base_values[0, 1],
 left, right = st.columns([3, 2])
 with left:
     st.subheader("판정 근거 (SHAP Waterfall)")
-    shap.plots.waterfall(explanation, max_display=7, show=False)
-    fig = plt.gcf()
-    for t in fig.findobj(matplotlib.text.Text):  # 한글 폰트에 없는 유니코드 마이너스 교체
-        t.set_text(t.get_text().replace("−", "-"))
-    st.pyplot(fig, clear_figure=True)
+    with plot_lock():  # 재실행이 겹쳐도 그림이 섞이지 않도록 그리기를 직렬화
+        plt.close("all")
+        shap.plots.waterfall(explanation, max_display=7, show=False)
+        fig = plt.gcf()
+        for t in fig.findobj(matplotlib.text.Text):  # 한글 폰트에 없는 유니코드 마이너스 교체
+            t.set_text(t.get_text().replace("\u2212", "-"))
+        st.pyplot(fig, clear_figure=True)
+        plt.close(fig)
 with right:
     st.subheader("설명 문장")
     order = np.argsort(-np.abs(values))
@@ -95,11 +99,8 @@ with right:
     st.write(f"모든 고객의 평균 예측({explanation.base_values*100:.0f}%)에서 출발하여:")
     st.write("- 위험을 **높인** 요인: " + (", ".join(up) if up else "없음"))
     st.write("- 위험을 **낮춘** 요인: " + (", ".join(down) if down else "없음"))
-    if rejected:
-        st.warning("고객 안내 예시: 최근 연체 이력과 부채 비율이 심사 기준을 넘었습니다. "
-                   "연체 없이 3~6개월을 유지하거나 부채를 줄이면 재심사 시 승인 가능성이 높아집니다.")
-    else:
-        st.success("고객 안내 예시: 연체 이력과 부채 수준이 안정적이어서 승인 기준을 충족합니다.")
+    message = customer_message(values, x.iloc[0], rejected)  # 이 고객의 SHAP 값으로 사유 생성
+    (st.warning if rejected else st.success)("고객 안내 예시: " + message)
 
 st.divider()
 st.caption("참고: 모델은 class_weight=balanced로 학습되어 확률이 실제 연체율보다 높게 나오는 경향이 있습니다 "
