@@ -1,0 +1,5 @@
+﻿customer_id,age,annual_income,spending_score,debt_ratio,credit_card_count,overdue_count_6m,credit_score,is_overdue,cluster,persona,dist_to_center
+2822,45,4629.0,56,0.18,5,0,430.0,0,2,저부채 우량군,0.502
+6979,29,5273.0,50,0.64,5,0,425.0,0,1,고부채 청년층,0.542
+4851,59,4704.0,51,0.72,6,0,368.0,0,0,고부채 장년층,0.658
+861,46,4632.0,36,0.49,4,2,252.0,1,3,연체 경험 위험군,0.71
