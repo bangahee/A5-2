@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.DS_Store
+# 로컬 실행 설정 (Claude 미리보기, Streamlit 사용자 설정)
+.claude/
+.streamlit/
